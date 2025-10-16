@@ -1,0 +1,74 @@
+name: Confirm Flaky Test using NonDex
+
+on:
+  push:
+    branches: [ flaky-nondex ]
+
+jobs:
+  confirm-flakiness:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout this repository (IDOFT)
+      uses: actions/checkout@v4
+
+    - name: Checkout Apache Flink at specific SHA
+      uses: actions/checkout@v4
+      with:
+        repository: apache/flink
+        ref: 23c9b5ac50d04d28a34a87c78eb2d3331c06b74b
+        path: flink
+        fetch-depth: 0
+
+    - name: Set up JDK 8
+      uses: actions/setup-java@v4
+      with:
+        java-version: '8'
+        distribution: 'temurin'
+
+    - name: Cache Maven packages
+      uses: actions/cache@v4
+      with:
+        path: ~/.m2
+        key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+        restore-keys: ${{ runner.os }}-m2
+
+    - name: Build flink-tests module (skip tests)
+      run: |
+        cd flink
+        mvn -B clean install -DskipTests -pl flink-tests -am -Drat.skip=true
+      shell: bash
+
+    - name: Run default test
+      run: |
+        cd flink
+        echo "=== Default Maven Test Run ===" | tee ci-build.log
+        mvn -B -pl flink-tests test -Dtest="org.apache.flink.test.misc.GenericTypeInfoTest#testSerializerTree" | tee -a ci-build.log
+      shell: bash
+
+    - name: Run flaky test with NonDex and log output
+      id: test-run-once
+      run: |
+        set -eo pipefail
+        cd flink
+        echo "" | tee -a ci-build.log
+        echo "========================================" | tee -a ci-build.log
+        echo "=== NonDex Test Run ===" | tee -a ci-build.log
+        echo "========================================" | tee -a ci-build.log
+        echo "" | tee -a ci-build.log
+        if mvn -B -pl flink-tests edu.illinois:nondex-maven-plugin:2.1.7:nondex -Dtest="org.apache.flink.test.misc.GenericTypeInfoTest#testSerializerTree" | tee -a ci-build.log; then
+          echo "run_result=PASS" >> $GITHUB_OUTPUT
+          echo "flaky_failures=0" >> $GITHUB_OUTPUT
+        else
+          echo "run_result=FAIL" >> $GITHUB_OUTPUT
+          echo "flaky_failures=1" >> $GITHUB_OUTPUT
+        fi
+      shell: bash
+
+    - name: Upload test logs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-logs
+        path: |
+          flink/ci-build.log
